@@ -146,7 +146,7 @@ function geocodeUrl(address, unbiased) {
 function geocodeAll(rawLocations, unbiased) {
   const cleaned   = rawLocations.map(loc => loc.replace(/\s*\(.*?\)\s*/g, '').trim()); // strip "(LT12)" etc.
   const responses = UrlFetchApp.fetchAll(
-    cleaned.map((c, i) => ({ url: geocodeUrl(c, unbiased.has(rawLocations[i])), muteHttpExceptions: true }))
+    cleaned.map((c, i) => ({ url: geocodeUrl(c, Boolean(unbiased && unbiased.has(rawLocations[i]))), muteHttpExceptions: true }))
   );
   const cache = new Map();
   rawLocations.forEach((loc, i) => {
@@ -255,11 +255,13 @@ function formatTransitLines(steps, timeZone) {
 }
 
 // Returns { minutes, routeLines }. routeLines is the leg-by-leg text for transit, [] otherwise.
-// For transit, minutes run from the time the route says to set off until arrivalDate, so the block
-// starts when you actually need to leave (including any wait at the far end).
-function getRoute(origin, destination, mode, arrivalDate, timeZone) {
+// Pass arrivalDate to plan "arrive by", or departDate (with arrivalDate null) to plan "leave at".
+// For "arrive by" transit, minutes run from the time the route says to set off until arrivalDate, so
+// the block starts when you actually need to leave (including any wait at the far end).
+function getRoute(origin, destination, mode, arrivalDate, timeZone, departDate) {
   const body = { origin: toWaypoint(origin), destination: toWaypoint(destination), travelMode: ROUTES_MODES[mode] };
   if (mode === 'transit' && arrivalDate) body.arrivalTime = arrivalDate.toISOString();
+  else if (mode === 'transit' && departDate) body.departureTime = departDate.toISOString();
 
   let data = null;
   try {
@@ -288,16 +290,16 @@ function getRoute(origin, destination, mode, arrivalDate, timeZone) {
   return { minutes: minutes, routeLines: formatTransitLines(steps, timeZone) };
 }
 
-function tryRoute(origin, destination, mode, arrivalDate, timeZone) {
+function tryRoute(origin, destination, mode, arrivalDate, timeZone, departDate) {
   try {
-    return getRoute(origin, destination, mode, arrivalDate, timeZone);
+    return getRoute(origin, destination, mode, arrivalDate, timeZone, departDate);
   } catch (e) {
     return null;
   }
 }
 
-function getBestTravel(origin, destination, arrivalDate, timeZone) {
-  const transit    = tryRoute(origin, destination, 'transit', arrivalDate, timeZone);
+function getBestTravel(origin, destination, arrivalDate, timeZone, departDate) {
+  const transit    = tryRoute(origin, destination, 'transit', arrivalDate, timeZone, departDate);
   const walkingRaw = tryRoute(origin, destination, 'walking', null, timeZone);
   const walking    = walkingRaw && walkingRaw.minutes <= MAX_WALK_MINUTES ? walkingRaw : null;
 
@@ -400,8 +402,11 @@ function buildOvernightMap(allEvents) {
     const to   = Date.parse(e.end.date + 'T00:00:00Z'); // end.date is exclusive in the Calendar API
     // A one-day all-day event (birthday, wedding) is not a stay, unless it looks like a hotel booking
     if ((to - from) / DAY_MS < 2 && !looksLikeLodging(e)) return;
-    // skip the check-in day; include the checkout day (still at the hotel that morning)
-    for (let cur = from + DAY_MS; cur <= to; cur += DAY_MS) {
+    // A multi-day event is drawn check-in day through checkout day, so checkout = end.date - 1.
+    // A one-day hotel booking sits on the check-in night only, so you wake there on end.date.
+    // Skip the check-in day; include the checkout day (still at the hotel that morning).
+    const checkout = (to - from) / DAY_MS >= 2 ? to - DAY_MS : to;
+    for (let cur = from + DAY_MS; cur <= checkout; cur += DAY_MS) {
       map.set(new Date(cur).toISOString().slice(0, 10), e.location.trim());
     }
   });
@@ -523,7 +528,8 @@ function run() {
     .filter(e => isTimed(e) && isTravelBlock(e))
     .forEach(e => travelBlockMap.set(new Date(e.end.dateTime).getTime(), e));
 
-  const destinations = allEvents.filter(e => isTimed(e) && !isTravelBlock(e) && hasLocation(e));
+  // "Go Home" events are handled by GoHome.gs on its own trigger, never here
+  const destinations = allEvents.filter(e => isTimed(e) && !isTravelBlock(e) && hasLocation(e) && !isGoHome(e));
   if (destinations.length === 0) {
     log('No qualifying events found (events lack a location).');
     return;

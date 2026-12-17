@@ -357,9 +357,13 @@ function buildOvernightMap(allEvents) {
     const spanDays = (endD - startD) / (24 * 60 * 60 * 1000);
     // A one-day all-day event (birthday, wedding) is not a stay, unless it looks like a hotel booking
     if (spanDays < 2 && !looksLikeLodging(e)) continue;
+    // A multi-day event is drawn check-in day through checkout day, so checkout = end.date - 1.
+    // A one-day hotel booking sits on the check-in night only, so you wake there on end.date.
+    const checkoutD = new Date(endD);
+    if (spanDays >= 2) checkoutD.setDate(checkoutD.getDate() - 1);
     let cur = new Date(startD);
     cur.setDate(cur.getDate() + 1); // skip check-in day (first morning waking up there is day+1)
-    while (cur <= endD) {           // inclusive of checkout day (still at hotel that morning)
+    while (cur <= checkoutD) {      // inclusive of checkout day (still at hotel that morning)
       const localDate = `${cur.getFullYear()}-${String(cur.getMonth()+1).padStart(2,'0')}-${String(cur.getDate()).padStart(2,'0')}`;
       map.set(localDate, e.location.trim());
       cur.setDate(cur.getDate() + 1);
