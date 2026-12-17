@@ -110,10 +110,10 @@ function sizeGoHome(goHome, allEvents, sleepTonight, hotelTonight, flightArrival
   const dest   = places.get(rawDest);
 
   // Maps rejects transit departure times in the past
-  const departUnix = Math.floor(Math.max(departAt.getTime(), Date.now()) / 1000);
+  const departDate = new Date(Math.max(departAt.getTime(), Date.now()));
   let best;
   try {
-    best = getBestTravel(origin.routing, dest.routing, null, departUnix);
+    best = getBestTravel(origin.routing, dest.routing, null, goHome.start.timeZone, departDate);
   } catch (e) {
     writeGoHome(goHome, null, 'Maps found no route from "' + rawOrigin + '" to ' + destLabel + '.', fingerprint);
     return;
