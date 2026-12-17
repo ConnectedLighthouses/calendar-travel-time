@@ -4,9 +4,11 @@ Automatically adds travel time blocks to your Google Calendar. For each event wi
 
 ## What it does
 
-- Scans your Google Calendar for the next 7 days
+- Scans your Google Calendar for the next 14 days
 - For every timed event with a location, calculates travel time using Google Maps
-- Creates a colour-coded travel block before each event
+- Creates a colour-coded travel block before each event, starting when the route says to leave
+- For transit, lists the route leg by leg in the block's description (see [Route details](#route-details-in-the-description))
+- Re-checks today's and tomorrow's blocks on every run, so strikes and closures show up
 - Skips or updates blocks automatically if events change
 - Chains events across the day (routes from your last event's location, not always from home)
 - Detects flight events and adds a 2-hour airport buffer before departure
@@ -19,7 +21,7 @@ Automatically adds travel time blocks to your Google Calendar. For each event wi
 ## Setup
 
 ### 1. Maps API key
-1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Geocoding API** and **Distance Matrix API**.
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Geocoding API** and **Routes API**. (Routes API replaces the legacy Distance Matrix API, which new projects can no longer enable.)
 2. Create an API key (Credentials, then Create credentials, then API key).
 3. Under **API restrictions** limit the key to those two APIs.
 
@@ -76,7 +78,27 @@ Setup: run `installGoHomeTrigger` once. It installs a trigger that fires wheneve
 
 - Travel blocks are tagged `[travel-auto]` in their description so the script can find and update them.
 - Flights get a 2-hour check-in buffer before departure. An event counts as a flight if its title contains `flight` or `airport`, or its location resolves to an airport.
-- Running `main` by hand at any time is safe: it skips blocks that are already correct and only replaces ones whose addresses changed.
-- Events whose location Google Maps cannot route (virtual meetings, vague names) are logged as failures and skipped. That is expected.
-- A run is limited to 6 minutes by Apps Script, which is plenty for a week of events.
+- A flight that departs within 12 hours of another flight landing is treated as a connection: no travel block, and any old one is removed.
+- After a flight, the next trip starts at the arrival airport, read from the title (`to Cork (ORK)` or Gmail's `Flight to Hong Kong (HO 1291)`), even if you land on a different day. If the arrival can't be read, that trip is skipped rather than routed from the departure airport.
+- **Away from home with no place to stay listed:** if the first event of a day is more than 150 km from home and is set in another time zone (or has no sensible route from home), the script doesn't guess. It adds a grey "⚠️ Travel time: where are you staying?" block before the event instead. Add an all-day hotel event with the address as its location, and the next run replaces the flag with real travel time. A day trip in your own time zone (e.g. London to Birmingham) still gets a normal block from home.
+- A one-day all-day event counts as a stay (one night) only if it looks like lodging (a hotel name, "Airbnb", etc., or `[overnight]` in its description), so a wedding or birthday venue isn't mistaken for your hotel.
+- Locations of events set in another time zone are looked up without the London bias, so "Tung Po" on a Hong Kong-time event resolves in Hong Kong.
+- Running `main` by hand at any time is safe. Blocks for today and tomorrow are re-routed and updated in place if the route changed; later blocks are only rebuilt if their addresses change. "Where are you staying?" flags are left alone until you add a place to stay.
+- **Upgrading from an older version:** enable the **Routes API** on your Cloud project and add it to your key's API restrictions, or every route will fail. Distance Matrix is no longer used.
+- Events whose location Google Maps cannot route (virtual meetings, vague names) are logged as failures and skipped. So are routes over 8 hours, and walks over 2 hours don't count as an option: either means the starting point is wrong.
+- A run is limited to 6 minutes by Apps Script, which is plenty for two weeks of events.
 - Don't publish your script project's ID or share the script with others. Anyone who can edit it can read your Script Properties.
+
+## Route details in the description
+
+Transit blocks list each leg on its own line, above the usual summary line:
+
+```
+🚶 6 min walk to Euston
+🚇 Northern line towards Morden · 14:38 Euston → 14:49 Bank (4 stops)
+🚶 3 min walk to venue
+
+Auto-generated. From: … | To: … | ~28 min by transit [travel-auto]
+```
+
+Times are in the event's own time zone. Walking and car blocks keep the summary line only, and Go Home notes don't list the route. The route comes from the timetable at the time of the run, not live disruption data. Keep the summary line as the last line: the script reads it to recognise its own blocks.

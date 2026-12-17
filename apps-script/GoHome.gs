@@ -110,10 +110,10 @@ function sizeGoHome(goHome, allEvents, sleepTonight, hotelTonight, flightArrival
   const dest   = places.get(rawDest);
 
   // Maps rejects transit departure times in the past
-  const departUnix = Math.floor(Math.max(departAt.getTime(), Date.now()) / 1000);
+  const departDate = new Date(Math.max(departAt.getTime(), Date.now()));
   let best;
   try {
-    best = getBestTravel(origin.routing, dest.routing, null, departUnix);
+    best = getBestTravel(origin.routing, dest.routing, null, goHome.start.timeZone, departDate);
   } catch (e) {
     writeGoHome(goHome, null, 'Maps found no route from "' + rawOrigin + '" to ' + destLabel + '.', fingerprint);
     return;
@@ -205,8 +205,9 @@ function buildHotelTonightMap(allEvents) {
     if (isTimed(e) || !hasLocation(e)) return;
     const from = Date.parse(e.start.date + 'T00:00:00Z');
     const to   = Date.parse(e.end.date + 'T00:00:00Z'); // end.date is exclusive in the Calendar API
-    if ((to - from) / DAY_MS < 2) return;               // same filter as buildOvernightMap
-    const checkout = to - DAY_MS;
+    const days = (to - from) / DAY_MS;
+    if (days < 2 && !looksLikeLodging(e)) return;       // same filter as buildOvernightMap
+    const checkout = days < 2 ? to : to - DAY_MS;       // a one-day hotel event is one night
     for (let cur = from; cur < checkout; cur += DAY_MS) {
       map.set(new Date(cur).toISOString().slice(0, 10), e.location.trim());
     }
