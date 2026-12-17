@@ -66,6 +66,7 @@ function runGoHome() {
 
   const goHomes = listPrimaryGoHomes(startOfToday, to);
   if (goHomes.length === 0) return; // most calendar changes end here, with no Maps calls
+  log((CFG.dryRun ? '[DRY RUN] nothing will be changed. ' : '') + 'Go Home: ' + goHomes.length + ' event(s) found.');
 
   const allEvents     = fetchAllEvents(from, to);
   const sleepTonight  = buildSleepTonightMap(allEvents);
@@ -103,6 +104,7 @@ function sizeGoHome(goHome, allEvents, sleepTonight, hotelTonight, flightArrival
     return;
   }
 
+  log('     From "' + (prev.summary || '(no title)') + '" to ' + destLabel);
   const places = geocodeAll([rawOrigin, rawDest]);
   const origin = places.get(rawOrigin);
   const dest   = places.get(rawDest);
@@ -130,7 +132,7 @@ function sizeGoHome(goHome, allEvents, sleepTonight, hotelTonight, flightArrival
                GO_HOME_BUFFER_MIN + ' min buffer. Updated ' +
                Utilities.formatDate(new Date(), CFG.tz, 'd MMM HH:mm') + '.';
   writeGoHome(goHome, newEnd, note, fingerprint);
-  log('     ✓  ' + total + ' min, arrives ' + fmtTime(newEnd));
+  log('     ' + (CFG.dryRun ? '[dry run] would set ' : '✓  Set ') + total + ' min, arrives ' + fmtTime(newEnd));
 }
 
 // ─── Finding things ──────────────────────────────────────────────────────────
