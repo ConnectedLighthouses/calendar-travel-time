@@ -1,6 +1,6 @@
 # Calendar Travel Time
 
-Automatically adds travel time blocks to your Google Calendar. For each event with a location, it calculates how long it takes to get there (by public transit or walking, whichever is shorter) and creates a calendar block ending at the event start time. Runs silently on Windows login and/or on a daily schedule.
+Automatically adds travel time blocks to your Google Calendar. For each event with a location, it calculates how long it takes to get there (by public transit or walking, whichever is shorter) and creates a calendar block ending at the event start time. It runs as a Google Apps Script inside your Google account, once a day, so there is nothing to install and no computer that has to be switched on.
 
 ## What it does
 
@@ -10,113 +10,55 @@ Automatically adds travel time blocks to your Google Calendar. For each event wi
 - Skips or updates blocks automatically if events change
 - Chains events across the day (routes from your last event's location, not always from home)
 - Detects flight events and adds a 2-hour airport buffer before departure
-- Uses hotel/trip all-day events as your home base for those days
+- Uses hotel/trip all-day events as your home base for those days (draw them from check-in day through checkout day)
 - Override your home address for a day by adding a location to your daily Sleep event
+- On request: add a **Go Home** event and it resizes itself to the trip from your last event to wherever you sleep that night. See [Go Home](#go-home-optional-on-request)
 
 ---
 
 ## Setup
 
-### 1. Prerequisites
+### 1. Maps API key
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Geocoding API** and **Distance Matrix API**.
+2. Create an API key (Credentials, then Create credentials, then API key).
+3. Under **API restrictions** limit the key to those two APIs.
 
-- [Node.js](https://nodejs.org/) v18 or higher
-- A Google account
+### 2. Create the script
+1. Go to [script.google.com](https://script.google.com) and create a **New project**.
+2. Replace the contents of `Code.gs` with [`apps-script/Code.gs`](apps-script/Code.gs). To use Go Home (below), also add a script file named `GoHome` (the **+** next to Files, then **Script**) and paste in [`apps-script/GoHome.gs`](apps-script/GoHome.gs). Both files must be in the same project: Go Home reuses `Code.gs`'s helpers.
+3. Open **Project Settings**, tick **Show "appsscript.json" manifest file in editor**, then replace the manifest with [`apps-script/appsscript.json`](apps-script/appsscript.json). Change `timeZone` if you are not in London.
 
-### 2. Google Cloud — Maps API
+### 3. Script Properties (your private settings)
+In **Project Settings, Script Properties**, add:
 
-1. Go to [Google Cloud Console](https://console.cloud.google.com/)
-2. Create a new project (or use an existing one)
-3. Enable **Distance Matrix API** and **Geocoding API**
-4. Go to **Credentials** → **Create Credentials** → **API Key**
-5. Copy the key — you'll add it to `.env` in step 5
+| Property | Value |
+|---|---|
+| `HOME_ADDRESS` | Your default departure address |
+| `GOOGLE_MAPS_API_KEY` | The key from step 1 |
+| `SLEEP_EVENT_NAME` | *(optional)* name of your daily sleep event, e.g. `😴Sleep`. A location on that event overrides home for the next morning. |
+| `MAP_BOUNDS` | *(optional)* `south,west\|north,east` box that biases address lookups. Leave unset for the London default, or set `none` for no bias. |
+| `DRY_RUN` | *(optional)* `true` to log what would happen without changing your calendar |
 
-### 3. Google Cloud — OAuth 2.0 (Calendar access)
+These stay in your Google account. They are not part of the code.
 
-1. In the same project, go to **APIs & Services** → enable **Google Calendar API**
-2. Go to **OAuth consent screen**:
-   - User type: **External**
-   - Fill in app name and your email
-   - Add scope: `https://www.googleapis.com/auth/calendar`
-   - Add your Google account as a test user
-   - **Publish the app** (so your OAuth token doesn't expire every 7 days)
-3. Go to **Credentials** → **Create Credentials** → **OAuth client ID**
-   - Application type: **Desktop app**
-   - Download the JSON file and rename it `credentials.json`
-   - Place `credentials.json` in this folder
+### 4. Authorise and test
+1. Select `checkSetup` and press **Run**. Approve the permissions when asked (calendar access and external requests). It prints which properties are set, never their values.
+2. Set `DRY_RUN` to `true`, run `main`, and read the **Execution log**. It lists the blocks it would create or replace.
+3. Remove `DRY_RUN` (or set it to `false`) and run `main` again to create the blocks.
 
-### 4. Install dependencies
+### 5. Run it daily
+Run `installTrigger` once. It creates a trigger that runs `main` every day between 07:00 and 08:00. Under **Triggers** you can set failure notifications so Google emails you if a run crashes.
 
-Open a terminal in this folder and run:
+## Go Home (optional, on request)
 
-```
-npm install
-```
+Add an event titled **Go Home** (any capitalisation) to your primary calendar, starting when you plan to leave. Within a minute or so the script stretches its end time to cover the trip and adds a `🏠 Auto:` line to the description explaining the estimate. Your own description text is kept.
 
-### 5. Configure your settings
+- **Start time:** stays exactly as you set it. Only the end moves.
+- **From:** the location of the last event that began before Go Home and ended no more than 4 hours before it. A Sleep event with a location counts, so a Go Home the morning after a sleepover starts from your friend's place (unless something else, like brunch, began after the Sleep event). Events with no location (calls, a Sleep event at home), declined events and travel blocks are skipped. A flight titled like `BA123 to London (LHR)` counts as its arrival airport.
+- **To:** where you sleep that night. That is a Sleep event with a location that night, otherwise a multi-day hotel/trip all-day event covering that night, otherwise `HOME_ADDRESS`. Draw hotel/trip events from check-in day through checkout day (the travel blocks and Go Home both read them that way, and one-night stays count). Check-in night goes to the hotel and checkout night goes home. Before 04:00 counts as the previous night.
+- **Estimate:** the same Maps lookup as the travel blocks (transit or walking, whichever is shorter; driving if neither works), leaving at your start time, plus 5 minutes, rounded up to 5.
 
-Copy `.env.example` to a new file named `.env`:
-
-```
-cp .env.example .env
-```
-
-Open `.env` and fill in your values:
-
-```
-HOME_ADDRESS=123 Your Street, Your City, Your Country
-GOOGLE_MAPS_API_KEY=your_google_maps_api_key_here
-SLEEP_EVENT_NAME=😴Sleep
-```
-
-- **HOME_ADDRESS** — your default departure address (used for the first event of each day)
-- **GOOGLE_MAPS_API_KEY** — the API key from step 2
-- **SLEEP_EVENT_NAME** — the exact name of your daily sleep event, if you use one (leave as `😴Sleep` or change to match yours). If you add a location to this event on a given night, the script will route that day's first event from there instead of your home address.
-- **MAP_BOUNDS** *(optional)* — a `south,west|north,east` box that biases address lookups toward your area, e.g. `51.28,-0.51|51.69,0.30`. If you leave it out, the London box above is used; set `MAP_BOUNDS=` (empty) to turn the bias off. It biases results, it does not restrict them.
-
-### 6. First run & authorise
-
-```
-node travel-time.js
-```
-
-The first time you run it, a URL will appear in the terminal. Open it in your browser, sign in with your Google account, allow access, and paste the authorisation code back into the terminal. A `token.json` file is saved — you won't need to do this again.
-
-### 7. Run on Windows login (optional)
-
-To have this run silently every time you log in:
-
-1. Open **PowerShell as Administrator**
-2. Run the following (adjust the path to match where you saved the files):
-
-```powershell
-$action   = New-ScheduledTaskAction -Execute "wscript.exe" -Argument "`"C:\path\to\this\folder\run-travel-time.vbs`""
-$trigger  = New-ScheduledTaskTrigger -AtLogOn
-$settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 1)
-Register-ScheduledTask -TaskName "TravelTimeCalendar" -Action $action -Trigger $trigger -Settings $settings -RunLevel Limited -Force
-
-$task = Get-ScheduledTask -TaskName "TravelTimeCalendar"
-$task.Settings.DisallowStartIfOnBatteries = $false
-$task.Settings.StopIfGoingOnBatteries     = $false
-Set-ScheduledTask -InputObject $task
-```
-
-Output is logged to `travel-time.log` in this folder.
-
-**Also run it on a schedule.** A logon trigger only fires when you sign in, so a machine that mostly sleeps and wakes can go days without a run. Add a daily trigger as well:
-
-```powershell
-$task = Get-ScheduledTask -TaskName "TravelTimeCalendar"
-$daily = New-ScheduledTaskTrigger -Daily -At 7:00AM
-Set-ScheduledTask -TaskName "TravelTimeCalendar" -Trigger ($task.Triggers + $daily)
-```
-
-If `Set-ScheduledTask` complains that account names can't be mapped (for example after renaming the PC), rebuild both triggers instead of reusing the old one: `New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\$env:USERNAME"`.
-
-**Mac / Linux.** Skip the `.bat`/`.vbs` files and use cron instead. For example, `crontab -e` and add a line like this to run at 7:00 every day:
-
-```
-0 7 * * * cd /path/to/calendar-travel-time && node travel-time.js >> travel-time.log 2>&1
-```
+Setup: run `installGoHomeTrigger` once. It installs a trigger that fires whenever your primary calendar changes and sizes any Go Home events already there. It is separate from the daily trigger: the daily run never touches Go Home events, and Go Home never adds travel blocks. Most calendar changes find no Go Home event and finish without calling Maps. Once sized, a Go Home is only recalculated if its start time, the event it starts from, or where you sleep that night changes. `DRY_RUN` applies here too.
 
 ---
 
@@ -125,19 +67,21 @@ If `Set-ScheduledTask` complains that account names can't be mapped (for example
 | Situation | What to do |
 |---|---|
 | Staying at a friend's | Add their address to your Sleep event for that night |
-| Hotel booking (multi-day all-day event) | Add the hotel address to the event's Location field — it will be used automatically for the days you're there |
-| Changing your home address | Edit `HOME_ADDRESS` in `.env` |
+| Hotel booking (all-day event from check-in day to checkout day) | Add the hotel address to the event's Location field — it will be used automatically for the days you're there |
+| Changing your home address | Edit `HOME_ADDRESS` in Script Properties |
 
 ---
 
 ## Notes
 
-- Travel blocks are tagged `[travel-auto]` in their description so the script can find and update them
-- Flight events are detected by title keywords (`flight`, airport IATA codes like `(LHR)`) — the script adds a 2-hour check-in buffer before the departure time
-- Events where Google Maps returns no route (e.g. international transit across water) are logged as failures and skipped. So are routes over 8 hours, and walks over 2 hours don't count as an option: either means the starting point is wrong (e.g. home in London for an event in Shanghai)
-- A flight that departs within 12 hours of another flight landing is treated as a connection: no travel block, and any old one is removed
-- After a flight, the next trip starts at the arrival airport, read from the title (`to Cork (ORK)` or Gmail's `Flight to Hong Kong (HO 1291)`), even if you land on a different day. If the arrival can't be read, that trip is skipped rather than routed from the departure airport
-- **Away from home with no place to stay listed:** if the first event of a day is more than 150 km from home and is set in another time zone (or has no sensible route from home), the script doesn't guess. It adds a grey "⚠️ Travel time: where are you staying?" block before the event instead. Add an all-day event spanning your stay with the hotel address as its location, and the next run replaces the flag with real travel time. A day trip in your own time zone (e.g. London to Birmingham) still gets a normal block from home
-- Multi-day all-day events with a location count as where you stayed. A one-day all-day event counts only if it looks like lodging (a hotel name, "Airbnb", etc., or `[overnight]` in its description), so a wedding or birthday venue isn't mistaken for your hotel
-- Locations of events set in another time zone are looked up without the London bias, so "Tung Po" on a Hong Kong-time event resolves in Hong Kong
-- You can run `node travel-time.js` manually at any time — it will skip blocks that are already correct and only update ones whose address has changed
+- Travel blocks are tagged `[travel-auto]` in their description so the script can find and update them.
+- Flights get a 2-hour check-in buffer before departure. An event counts as a flight if its title contains `flight` or `airport`, or its location resolves to an airport.
+- A flight that departs within 12 hours of another flight landing is treated as a connection: no travel block, and any old one is removed.
+- After a flight, the next trip starts at the arrival airport, read from the title (`to Cork (ORK)` or Gmail's `Flight to Hong Kong (HO 1291)`), even if you land on a different day. If the arrival can't be read, that trip is skipped rather than routed from the departure airport.
+- **Away from home with no place to stay listed:** if the first event of a day is more than 150 km from home and is set in another time zone (or has no sensible route from home), the script doesn't guess. It adds a grey "⚠️ Travel time: where are you staying?" block before the event instead. Add an all-day hotel event with the address as its location, and the next run replaces the flag with real travel time. A day trip in your own time zone (e.g. London to Birmingham) still gets a normal block from home.
+- A one-day all-day event counts as a stay (one night) only if it looks like lodging (a hotel name, "Airbnb", etc., or `[overnight]` in its description), so a wedding or birthday venue isn't mistaken for your hotel.
+- Locations of events set in another time zone are looked up without the London bias, so "Tung Po" on a Hong Kong-time event resolves in Hong Kong.
+- Running `main` by hand at any time is safe: it skips blocks that are already correct and only replaces ones whose addresses changed.
+- Events whose location Google Maps cannot route (virtual meetings, vague names) are logged as failures and skipped. So are routes over 8 hours, and walks over 2 hours don't count as an option: either means the starting point is wrong.
+- A run is limited to 6 minutes by Apps Script, which is plenty for two weeks of events.
+- Don't publish your script project's ID or share the script with others. Anyone who can edit it can read your Script Properties.
