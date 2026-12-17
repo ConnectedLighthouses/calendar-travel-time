@@ -5,7 +5,7 @@ Runs inside your Google account on a timer. There is nothing to install, no toke
 ## Setup
 
 ### 1. Maps API key
-1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Geocoding API** and **Distance Matrix API**.
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Geocoding API** and **Routes API**.
 2. Create an API key (Credentials, then Create credentials, then API key).
 3. Under **API restrictions** limit the key to those two APIs.
 
@@ -38,5 +38,7 @@ Run `installTrigger` once. It creates a trigger that runs `main` every day betwe
 ## Notes
 - Travel blocks are tagged `[travel-auto]`, and the same description format as the Node version is used, so the two versions recognise each other's blocks.
 - Events whose location Google Maps cannot route (virtual meetings, vague names) are logged as failures and skipped. That is expected.
+- Transit blocks list the route leg by leg in their description (line, direction, stops and times); walking and car blocks don't. Today's and tomorrow's blocks are re-routed on every run and updated in place, so strikes and closures show up. See the main README for an example.
+- **Upgrading from an older version:** enable the **Routes API** on your Cloud project and add it to your key's API restrictions, or every route will fail. Distance Matrix is no longer used.
 - A run is limited to 6 minutes by Apps Script, which is plenty for a week of events.
 - Don't publish your script project's ID or share the script with others. Anyone who can edit it can read your Script Properties.

@@ -6,7 +6,9 @@ Automatically adds travel time blocks to your Google Calendar. For each event wi
 
 - Scans your Google Calendar for the next 7 days
 - For every timed event with a location, calculates travel time using Google Maps
-- Creates a colour-coded travel block before each event
+- Creates a colour-coded travel block before each event, starting when the route says to leave
+- For transit, lists the route leg by leg in the block's description (see below)
+- Re-checks today's and tomorrow's blocks on every run, so strikes and closures show up
 - Skips or updates blocks automatically if events change
 - Chains events across the day (routes from your last event's location, not always from home)
 - Detects flight events and adds a 2-hour airport buffer before departure
@@ -26,9 +28,11 @@ Automatically adds travel time blocks to your Google Calendar. For each event wi
 
 1. Go to [Google Cloud Console](https://console.cloud.google.com/)
 2. Create a new project (or use an existing one)
-3. Enable **Distance Matrix API** and **Geocoding API**
+3. Enable **Routes API** and **Geocoding API** (Routes API replaces the legacy Distance Matrix API, which new projects can no longer enable)
 4. Go to **Credentials** → **Create Credentials** → **API Key**
 5. Copy the key — you'll add it to `.env` in step 5
+
+**Upgrading from an older version?** Enable **Routes API** on your project (and add it to the key's API restrictions, if you set any). Distance Matrix is no longer used.
 
 ### 3. Google Cloud — OAuth 2.0 (Calendar access)
 
@@ -137,4 +141,18 @@ If `Set-ScheduledTask` complains that account names can't be mapped (for example
 - Events where Google Maps returns no route (e.g. international transit across water) are logged as failures and skipped. So are routes over 8 hours, and walks over 2 hours don't count as an option: either means the starting point is wrong (e.g. home in London for an event in Shanghai)
 - A flight that departs within 12 hours of another flight landing is treated as a connection: no travel block, and any old one is removed
 - After a flight, the next trip starts at the arrival airport, read from the title (`to Cork (ORK)` or Gmail's `Flight to Hong Kong (HO 1291)`), even if you land on a different day. If the arrival can't be read, that trip is skipped rather than routed from the departure airport
-- You can run `node travel-time.js` manually at any time — it will skip blocks that are already correct and only update ones whose address has changed
+- You can run `node travel-time.js` manually at any time. Blocks for today and tomorrow are re-routed and updated in place if the route changed; later blocks are only rebuilt if their addresses change
+
+### Route details in the description
+
+Transit blocks list each leg on its own line, above the usual summary line:
+
+```
+🚶 6 min walk to Euston
+🚇 Northern line towards Morden · 14:38 Euston → 14:49 Bank (4 stops)
+🚶 3 min walk to venue
+
+Auto-generated. From: … | To: … | ~28 min by transit [travel-auto]
+```
+
+Walking and car blocks keep the summary line only. The route is from the timetable at the time of the run, not live disruption data. Keep the summary line as the last line: the script reads it to recognise its own blocks.

@@ -20,6 +20,20 @@ const SLEEP_EVENT_NAME  = (process.env.SLEEP_EVENT_NAME ?? '').toLowerCase();
 const LOOKAHEAD_DAYS    = 7;
 const MAX_ORIGIN_GAP_MS = 12 * 60 * 60 * 1000;
 const MODE_ICONS        = { transit: '🚇', walking: '🚶', driving: '🚗' };
+const REFRESH_DAYS      = 2; // today's and tomorrow's blocks are re-routed every run (strikes, closures)
+
+// Routes API (the replacement for the legacy Distance Matrix API)
+const ROUTES_URL        = 'https://routes.googleapis.com/directions/v2:computeRoutes';
+const ROUTES_MODES      = { transit: 'TRANSIT', walking: 'WALK', driving: 'DRIVE' };
+const ROUTES_FIELD_MASK = 'routes.duration,routes.legs.steps.travelMode,routes.legs.steps.staticDuration,routes.legs.steps.transitDetails';
+const BUS_TYPES         = ['BUS', 'INTERCITY_BUS', 'TROLLEYBUS', 'SHARE_TAXI'];
+const VEHICLE_ICONS     = {
+  SUBWAY: '🚇', METRO_RAIL: '🚇',
+  BUS: '🚌', INTERCITY_BUS: '🚌', TROLLEYBUS: '🚌', SHARE_TAXI: '🚌',
+  RAIL: '🚆', HEAVY_RAIL: '🚆', COMMUTER_TRAIN: '🚆', HIGH_SPEED_TRAIN: '🚆', LONG_DISTANCE_TRAIN: '🚆',
+  TRAM: '🚊', LIGHT_RAIL: '🚊', MONORAIL: '🚊',
+  FERRY: '⛴️', CABLE_CAR: '🚡', GONDOLA_LIFT: '🚡', FUNICULAR: '🚡',
+};
 
 // Geocoding bias box "south,west|north,east". Unset → London; set to empty → no bias.
 const DEFAULT_MAP_BOUNDS = '51.28,-0.51|51.69,0.30';
@@ -101,19 +115,112 @@ function geocodeLocation(address) {
     .catch(() => null);
 }
 
-function getTravelMinutes(origin, destination, mode, arrivalUnix) {
-  const params = { origins: origin, destinations: destination, mode, key: MAPS_API_KEY };
-  if (mode === 'transit' && arrivalUnix) params.arrival_time = String(arrivalUnix);
+function mapsPost(url, body, headers) {
+  const payload = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = https.request(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), ...headers },
+    }, res => {
+      let data = '';
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => {
+        try { resolve(JSON.parse(data)); }
+        catch (e) { reject(e); }
+      });
+    });
+    req.on('error', reject);
+    req.end(payload);
+  });
+}
 
-  return mapsGet(`https://maps.googleapis.com/maps/api/distancematrix/json?${new URLSearchParams(params)}`)
+// Routing strings are "place_id:XYZ" (geocoded) or a plain address (geocoding fallback)
+function toWaypoint(routing) {
+  return routing.startsWith('place_id:') ? { placeId: routing.slice('place_id:'.length) } : { address: routing };
+}
+
+// "1234s" → 1234
+function parseSeconds(duration) {
+  return parseFloat(String(duration ?? '0').replace(/s$/, '')) || 0;
+}
+
+function fmtClock(iso, timeZone) {
+  return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false, timeZone })
+    .format(new Date(iso));
+}
+
+// When you must set off: the first transit departure minus the walk to its stop
+function transitLeaveTime(steps) {
+  const first = steps.findIndex(st => st.travelMode === 'TRANSIT');
+  const departure = steps[first]?.transitDetails?.stopDetails?.departureTime;
+  if (first === -1 || !departure) return null;
+  const walkSeconds = steps.slice(0, first).reduce((sum, st) => sum + parseSeconds(st.staticDuration), 0);
+  return new Date(new Date(departure).getTime() - walkSeconds * 1000);
+}
+
+function transitLineLabel(line) {
+  const type = line?.vehicle?.type;
+  if (BUS_TYPES.includes(type)) return `Bus ${line.nameShort || line.name || ''}`.trim();
+  const name = line?.name || line?.nameShort || line?.vehicle?.name?.text || 'Transit';
+  return type === 'SUBWAY' && !/\bline\b/i.test(name) ? `${name} line` : name;
+}
+
+// One line per leg, e.g.
+//   🚶 6 min walk to Euston
+//   🚇 Northern line towards Morden · 14:38 Euston → 14:49 Bank (4 stops)
+//   🚶 3 min walk to venue
+// Consecutive walking steps (turn-by-turn) are merged into one walk.
+function formatTransitLines(steps, timeZone) {
+  const lines = [];
+  let walkSeconds = 0;
+  const flushWalk = target => {
+    const minutes = Math.ceil(walkSeconds / 60);
+    if (minutes > 0) lines.push(`🚶 ${minutes} min walk to ${target}`);
+    walkSeconds = 0;
+  };
+  for (const st of steps) {
+    if (st.travelMode !== 'TRANSIT' || !st.transitDetails) {
+      walkSeconds += parseSeconds(st.staticDuration);
+      continue;
+    }
+    const td    = st.transitDetails;
+    const stops = td.stopDetails ?? {};
+    const from  = stops.departureStop?.name ?? '?';
+    const to    = stops.arrivalStop?.name ?? '?';
+    flushWalk(from);
+    const icon     = VEHICLE_ICONS[td.transitLine?.vehicle?.type] ?? '🚉';
+    const towards  = td.headsign ? ` towards ${td.headsign}` : '';
+    const depTime  = stops.departureTime ? `${fmtClock(stops.departureTime, timeZone)} ` : '';
+    const arrTime  = stops.arrivalTime ? `${fmtClock(stops.arrivalTime, timeZone)} ` : '';
+    const count    = td.stopCount ? ` (${td.stopCount} stop${td.stopCount === 1 ? '' : 's'})` : '';
+    lines.push(`${icon} ${transitLineLabel(td.transitLine)}${towards} · ${depTime}${from} → ${arrTime}${to}${count}`);
+  }
+  flushWalk('venue');
+  return lines;
+}
+
+// Resolves to { minutes, routeLines }. routeLines is the leg-by-leg text for transit, [] otherwise.
+// For transit, minutes run from the time the route says to set off until arrivalDate, so the block
+// starts when you actually need to leave (including any wait at the far end).
+function getRoute(origin, destination, mode, arrivalDate, timeZone) {
+  const body = { origin: toWaypoint(origin), destination: toWaypoint(destination), travelMode: ROUTES_MODES[mode] };
+  if (mode === 'transit' && arrivalDate) body.arrivalTime = arrivalDate.toISOString();
+
+  return mapsPost(ROUTES_URL, body, { 'X-Goog-Api-Key': MAPS_API_KEY, 'X-Goog-FieldMask': ROUTES_FIELD_MASK })
     .then(data => {
-      if (data.status !== 'OK') throw new Error(`Maps API status: ${data.status}`);
-      const element = data.rows?.[0]?.elements?.[0];
-      if (!element || element.status !== 'OK') {
-        throw new Error(`Element status: ${element?.status ?? 'missing'}`);
-      }
-      const seconds = element.duration_in_traffic?.value ?? element.duration?.value;
-      return Math.ceil(seconds / 60);
+      if (data.error) throw new Error(`Routes API: ${data.error.message ?? data.error.status}`);
+      const route = data.routes?.[0];
+      if (!route?.duration) throw new Error('Routes API: no route found');
+      const durationMinutes = Math.ceil(parseSeconds(route.duration) / 60);
+      if (mode !== 'transit') return { minutes: durationMinutes, routeLines: [] };
+
+      const steps   = route.legs?.[0]?.steps ?? [];
+      const leaveAt = transitLeaveTime(steps);
+      // never shorter than the ride itself (guards against odd timestamps)
+      const minutes = leaveAt && arrivalDate
+        ? Math.max(durationMinutes, Math.ceil((arrivalDate.getTime() - leaveAt.getTime()) / 60000))
+        : durationMinutes;
+      return { minutes, routeLines: formatTransitLines(steps, timeZone) };
     });
 }
 
@@ -131,30 +238,35 @@ function isAirportDestination(eventSummary, resolvedAddress) {
   return s.includes('flight') || s.includes('airport') || a.includes('airport');
 }
 
-async function getBestTravel(origin, destination, arrivalUnix) {
+async function getBestTravel(origin, destination, arrivalDate, timeZone) {
   const [transitRes, walkingRes] = await Promise.allSettled([
-    getTravelMinutes(origin, destination, 'transit', arrivalUnix),
-    getTravelMinutes(origin, destination, 'walking', null),
+    getRoute(origin, destination, 'transit', arrivalDate, timeZone),
+    getRoute(origin, destination, 'walking', null, timeZone),
   ]);
 
-  const transit = transitRes.status === 'fulfilled' ? transitRes.value : Infinity;
-  const walking = walkingRes.status === 'fulfilled' ? walkingRes.value : Infinity;
-
-  const walkingOk = walking <= MAX_WALK_MINUTES ? walking : Infinity;
+  const transit = transitRes.status === 'fulfilled' ? transitRes.value : null;
+  const walking = walkingRes.status === 'fulfilled' && walkingRes.value.minutes <= MAX_WALK_MINUTES
+    ? walkingRes.value : null;
 
   let best;
-  if (transit === Infinity && walkingOk === Infinity) {
-    best = { minutes: await getTravelMinutes(origin, destination, 'driving', arrivalUnix), mode: 'driving' };
-  } else if (walkingOk <= transit) {
-    best = { minutes: walkingOk, mode: 'walking' };
+  if (!transit && !walking) {
+    best = { ...(await getRoute(origin, destination, 'driving', null, timeZone)), mode: 'driving' };
+  } else if (walking && (!transit || walking.minutes <= transit.minutes)) {
+    best = { ...walking, mode: 'walking' };
   } else {
-    best = { minutes: transit, mode: 'transit' };
+    best = { ...transit, mode: 'transit' };
   }
   // Maps will happily return a 144-day walk from London to Shanghai; treat that as "no route"
   if (best.minutes > MAX_TRAVEL_MINUTES) {
     throw new Error(`no sensible route (best option is ${best.minutes} min ${best.mode}), so the origin is probably wrong`);
   }
   return best;
+}
+
+// Route text (transit only) on top, then the machine-readable line both versions parse
+function buildDescription(routeLines, originAddress, destAddress, minutes, modeLabel) {
+  const summary = `Auto-generated. From: ${originAddress} | To: ${destAddress} | ~${minutes} min ${modeLabel} ${TRAVEL_TAG}`;
+  return routeLines.length ? `${routeLines.join('\n')}\n\n${summary}` : summary;
 }
 
 // ─── Calendar helpers ─────────────────────────────────────────────────────────
@@ -259,6 +371,15 @@ async function main() {
   const startOfToday = new Date(now);
   startOfToday.setHours(0, 0, 0, 0);
   const future = new Date(startOfToday.getTime() + (LOOKAHEAD_DAYS + 1) * 24 * 60 * 60 * 1000);
+
+  const dayKeyLocal = d =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const refreshDays = new Set();
+  for (let i = 0; i < REFRESH_DAYS; i++) {
+    const d = new Date(startOfToday);
+    d.setDate(d.getDate() + i);
+    refreshDays.add(dayKeyLocal(d));
+  }
 
   console.log(`\nFetching events ${startOfToday.toLocaleDateString()} → ${future.toLocaleDateString()}…`);
 
@@ -415,25 +536,30 @@ async function main() {
       ? 'Overnight'
       : rawOrigin === HOME_ADDRESS ? 'Home' : (preceding?.summary ?? originAddress);
 
+    // Blocks for today and tomorrow are re-routed every run, so strikes and closures show up.
+    // Later blocks are only rebuilt if their addresses change.
+    const inRefreshWindow = refreshDays.has(destISODate) && effectiveArrival > now;
+    let blockCurrent = false; // existing block already has the right addresses and end time
     if (existingBlock) {
       const stored = parseTravelBlockAddresses(existingBlock.description);
       const blockEndsAtNewKey = new Date(existingBlock.end.dateTime).getTime() === effectiveArrival.getTime();
-      if (blockEndsAtNewKey && stored && stored.origin === originAddress && stored.destination === destAddress) {
+      blockCurrent = Boolean(blockEndsAtNewKey && stored && stored.origin === originAddress && stored.destination === destAddress);
+      if (blockCurrent && !inRefreshWindow) {
         console.log(`  ✓  "${destLabel}" — travel block up to date, skipping\n`);
         continue;
       }
-      if (!await removeTravelBlock(calendar, existingBlock, destLabel, 'address changed, replacing travel block')) continue;
     }
 
     try {
-      console.log(`  📍 "${destLabel}" at ${destStart.toLocaleTimeString()}`);
+      console.log(`  📍 "${destLabel}" at ${destStart.toLocaleTimeString()}${blockCurrent ? ' (re-checking route)' : ''}`);
       console.log(`     Origin: ${originLabel}`);
 
-      const arrivalUnix = Math.floor(effectiveArrival.getTime() / 1000);
-      const { minutes: travelMinutes, mode } = await getBestTravel(originRouting, destRouting, arrivalUnix);
+      const { minutes: travelMinutes, mode, routeLines } =
+        await getBestTravel(originRouting, destRouting, effectiveArrival, dest.start.timeZone);
 
-      if (travelMinutes === 0) {
+      if (travelMinutes <= 0) {
         console.log(`     ⏭  Skipped — same location as origin\n`);
+        if (existingBlock && !blockCurrent) await removeTravelBlock(calendar, existingBlock, destLabel, 'address changed, removing travel block');
         continue;
       }
 
@@ -445,20 +571,35 @@ async function main() {
         console.log(`     ⚠️  Travel block overlaps with "${preceding.summary ?? '(no title)'}"`);
       }
 
-      await calendar.events.insert({
-        calendarId: 'primary',
-        requestBody: {
-          summary: `${modeIcon} Travel time`,
-          description: `Auto-generated. From: ${originAddress} | To: ${destAddress} | ~${travelMinutes} min ${modeLabel} ${TRAVEL_TAG}`,
-          start: { dateTime: travelStart.toISOString(),      timeZone: dest.start.timeZone },
-          end:   { dateTime: effectiveArrival.toISOString(), timeZone: dest.start.timeZone },
-          colorId: '8',
-        },
-      });
+      const requestBody = {
+        summary: `${modeIcon} Travel time`,
+        description: buildDescription(routeLines, originAddress, destAddress, travelMinutes, modeLabel),
+        start: { dateTime: travelStart.toISOString(),      timeZone: dest.start.timeZone },
+        end:   { dateTime: effectiveArrival.toISOString(), timeZone: dest.start.timeZone },
+        colorId: '8',
+      };
 
-      console.log(`     ✓  Created ${travelMinutes}-min block ${modeLabel} (leaves ${travelStart.toLocaleTimeString()})\n`);
+      if (existingBlock) {
+        const unchanged = blockCurrent &&
+          new Date(existingBlock.start.dateTime).getTime() === travelStart.getTime() &&
+          existingBlock.summary === requestBody.summary &&
+          existingBlock.description === requestBody.description;
+        if (unchanged) {
+          console.log(`     ✓  Route unchanged, nothing to update\n`);
+          continue;
+        }
+        await calendar.events.patch({ calendarId: 'primary', eventId: existingBlock.id, requestBody });
+        console.log(`     🔄 Updated to ${travelMinutes}-min block ${modeLabel} (leaves ${travelStart.toLocaleTimeString()})\n`);
+      } else {
+        await calendar.events.insert({ calendarId: 'primary', requestBody });
+        console.log(`     ✓  Created ${travelMinutes}-min block ${modeLabel} (leaves ${travelStart.toLocaleTimeString()})\n`);
+      }
     } catch (err) {
-      console.error(`     ✗  Failed for "${destLabel}": ${err.message}\n`);
+      console.error(`     ✗  Failed for "${destLabel}": ${err.message}`);
+      // A block for the old addresses is wrong now; one that was only being re-checked is kept
+      if (existingBlock && !blockCurrent) await removeTravelBlock(calendar, existingBlock, destLabel, 'address changed and no new route, removing travel block');
+      else if (existingBlock) console.log('     Keeping the existing travel block');
+      console.log();
     }
   }
 
