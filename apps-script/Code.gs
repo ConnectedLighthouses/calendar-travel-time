@@ -13,12 +13,16 @@
 
 const TRAVEL_TAG         = '[travel-auto]';
 const OVERNIGHT_TAG      = '[overnight]';
-const LOOKAHEAD_DAYS     = 7;
+const LOOKAHEAD_DAYS     = 14;
 const DAY_MS             = 24 * 60 * 60 * 1000;
 const MAX_ORIGIN_GAP_MS  = 12 * 60 * 60 * 1000;
 const AIRPORT_BUFFER_MS  = 2 * 60 * 60 * 1000; // check-in + security
 const MAX_WALK_MINUTES   = 120;     // a longer "walk" is not a real option
 const MAX_TRAVEL_MINUTES = 8 * 60;  // anything longer means the origin is wrong (e.g. another country)
+const AWAY_DISTANCE_KM   = 150;     // a first event further than this from home is not a trip from home
+const UNKNOWN_ORIGIN     = 'unknown (away from home, no place to stay listed)';
+// A one-day all-day event only counts as a place you stayed if it looks like lodging
+const LODGING_WORDS      = /\b(hotel|hostel|inn|airbnb|apartments?|hilton|marriott|hyatt|sheraton|novotel|ibis|travelodge|westin|intercontinental|ritz|four seasons|mandarin oriental|peninsula|shangri-la|conrad|kempinski|accor|motel|guesthouse)\b/i;
 const MODE_ICONS         = { transit: '🚇', walking: '🚶', driving: '🚗' };
 const DEFAULT_MAP_BOUNDS = '51.28,-0.51|51.69,0.30'; // London
 const BOUNDS_FORMAT      = /^-?\d+(\.\d+)?,-?\d+(\.\d+)?\|-?\d+(\.\d+)?,-?\d+(\.\d+)?$/;
@@ -129,18 +133,20 @@ function fetchJson(url) {
   }
 }
 
-function geocodeUrl(address) {
+function geocodeUrl(address, unbiased) {
   const params = { address: address, key: CFG.mapsApiKey };
-  if (CFG.mapBounds) params.bounds = CFG.mapBounds; // biases (does not restrict) results
+  if (CFG.mapBounds && !unbiased) params.bounds = CFG.mapBounds; // biases (does not restrict) results
   return GEOCODE_URL + buildQuery(params);
 }
 
 // Geocode every distinct location up front so ambiguous names resolve consistently.
-// Returns Map<raw location → { routing, label }>.
-function geocodeAll(rawLocations) {
+// Locations in `unbiased` (events set in another time zone) skip the home-area bias, so that
+// "Tung Po" on a Hong Kong-time event is not matched to somewhere in London.
+// Returns Map<raw location → { routing, label, lat, lng }>.
+function geocodeAll(rawLocations, unbiased) {
   const cleaned   = rawLocations.map(loc => loc.replace(/\s*\(.*?\)\s*/g, '').trim()); // strip "(LT12)" etc.
   const responses = UrlFetchApp.fetchAll(
-    cleaned.map(c => ({ url: geocodeUrl(c), muteHttpExceptions: true }))
+    cleaned.map((c, i) => ({ url: geocodeUrl(c, unbiased.has(rawLocations[i])), muteHttpExceptions: true }))
   );
   const cache = new Map();
   rawLocations.forEach((loc, i) => {
@@ -148,18 +154,30 @@ function geocodeAll(rawLocations) {
     try {
       const data = JSON.parse(responses[i].getContentText());
       if (data.status === 'OK' && data.results && data.results.length) {
-        result = { address: data.results[0].formatted_address, placeId: data.results[0].place_id };
+        const r   = data.results[0];
+        const pos = (r.geometry && r.geometry.location) || {};
+        result = { address: r.formatted_address, placeId: r.place_id, lat: pos.lat, lng: pos.lng };
       }
     } catch (e) { /* fall through to the plain-text fallback */ }
 
     if (result) {
       log('    "' + loc + '" → "' + result.address + '"');
-      cache.set(loc, { routing: 'place_id:' + result.placeId, label: result.address });
+      cache.set(loc, { routing: 'place_id:' + result.placeId, label: result.address, lat: result.lat, lng: result.lng });
     } else {
       cache.set(loc, { routing: cleaned[i], label: cleaned[i] });
     }
   });
   return cache;
+}
+
+// Straight-line distance in km between two geocoded places, or null if either has no coordinates
+function distanceKm(a, b) {
+  if (!a || !b || typeof a.lat !== 'number' || typeof b.lat !== 'number') return null;
+  const rad  = x => x * Math.PI / 180;
+  const dLat = rad(b.lat - a.lat);
+  const dLng = rad(b.lng - a.lng);
+  const h    = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.sqrt(h));
 }
 
 // Routing strings are "place_id:XYZ" (geocoded) or a plain address (geocoding fallback)
@@ -367,6 +385,11 @@ function buildSleepOverrideMap(allEvents) {
   return map;
 }
 
+function looksLikeLodging(event) {
+  const text = (event.summary || '') + ' ' + (event.location || '') + ' ' + (event.description || '');
+  return text.indexOf(OVERNIGHT_TAG) !== -1 || LODGING_WORDS.test(text);
+}
+
 // Map<day → raw location> across multi-day all-day events (hotels, trips). Pure UTC date arithmetic,
 // so it does not depend on any time zone.
 function buildOvernightMap(allEvents) {
@@ -375,7 +398,8 @@ function buildOvernightMap(allEvents) {
     if (isTimed(e) || !hasLocation(e)) return;
     const from = Date.parse(e.start.date + 'T00:00:00Z');
     const to   = Date.parse(e.end.date + 'T00:00:00Z'); // end.date is exclusive in the Calendar API
-    if ((to - from) / DAY_MS < 2) return;               // ignore single-day all-day events
+    // A one-day all-day event (birthday, wedding) is not a stay, unless it looks like a hotel booking
+    if ((to - from) / DAY_MS < 2 && !looksLikeLodging(e)) return;
     // skip the check-in day; include the checkout day (still at the hotel that morning)
     for (let cur = from + DAY_MS; cur <= to; cur += DAY_MS) {
       map.set(new Date(cur).toISOString().slice(0, 10), e.location.trim());
@@ -425,6 +449,28 @@ function removeTravelBlock(block, destLabel, reason) {
   }
 }
 
+// A visible "where are you staying?" block, tagged like a travel block so the next run replaces it
+// with a real one once a place to stay is in the calendar.
+function insertAwayFlag(dest, destAddress, arrival) {
+  if (CFG.dryRun) {
+    log('     [dry run] would add a "where are you staying?" flag: away from home, no place to stay listed');
+    return;
+  }
+  const flagStart = new Date(arrival.getTime() - 30 * 60 * 1000);
+  Calendar.Events.insert({
+    summary: '⚠️ Travel time: where are you staying?',
+    description: 'Auto-generated. From: ' + UNKNOWN_ORIGIN + ' | To: ' + destAddress + ' | ~? min. ' +
+                 'This event is far from home and nothing in your calendar says where you are staying, ' +
+                 'so no travel time was worked out. Add an all-day event spanning your stay, with the ' +
+                 'hotel or address as its location, and the next run replaces this with real travel time. ' +
+                 TRAVEL_TAG,
+    start: { dateTime: flagStart.toISOString(), timeZone: dest.start.timeZone },
+    end:   { dateTime: arrival.toISOString(),   timeZone: dest.start.timeZone },
+    colorId: '8',
+  }, 'primary');
+  log('     ⚠️  Away from home with no place to stay listed: added a "where are you staying?" flag');
+}
+
 // ─── Main ────────────────────────────────────────────────────────────────────
 
 function run() {
@@ -440,6 +486,7 @@ function run() {
     // midday avoids DST edges when stepping whole days
     refreshDays.add(Utilities.formatDate(new Date(startOfToday.getTime() + i * DAY_MS + 12 * 3600000), tz, 'yyyy-MM-dd'));
   }
+
 
   log((CFG.dryRun ? '[DRY RUN] ' : '') + 'Fetching events ' + todayKey + ' → ' +
       Utilities.formatDate(future, tz, 'yyyy-MM-dd') + '…');
@@ -459,8 +506,16 @@ function run() {
   overnightMap.forEach(v => rawLocations.add(v));
   flightArrivalMap.forEach(v => rawLocations.add(v));
 
+  // Locations of events set in another time zone are looked up without the home-area bias
+  const unbiased = new Set();
+  allEvents
+    .filter(e => isTimed(e) && !isTravelBlock(e) && hasLocation(e) &&
+                 e.start.timeZone && e.start.timeZone !== tz)
+    .forEach(e => unbiased.add(e.location.trim()));
+
   log('  Geocoding ' + rawLocations.size + ' location(s)…');
-  const locationCache = geocodeAll(Array.from(rawLocations));
+  const locationCache = geocodeAll(Array.from(rawLocations), unbiased);
+  const homeResolved  = locationCache.get(CFG.homeAddress);
 
   // Existing travel blocks keyed by end time (UTC ms), for idempotency and update detection
   const travelBlockMap = new Map();
@@ -539,33 +594,66 @@ function run() {
          (preceding && preceding.location.trim()) ||
          CFG.homeAddress);
 
+    // Starting from home for an event far from home: you are probably away, and nothing says where
+    // you are staying. If the event is set in another time zone, or no sensible route from home
+    // exists, put a flag in the calendar instead of guessing a starting point. (A day trip in the
+    // same time zone, such as London to Birmingham, still gets a normal block from home.)
+    const kmFromHome = rawOrigin === CFG.homeAddress ? distanceKm(homeResolved, destResolved) : null;
+    const farAway    = kmFromHome !== null && kmFromHome > AWAY_DISTANCE_KM;
+    const awayNoBase = farAway && Boolean(dest.start.timeZone) && dest.start.timeZone !== tz;
+
     const originResolved = locationCache.get(rawOrigin) || { routing: rawOrigin, label: rawOrigin };
     const originRouting  = originResolved.routing;
-    const originAddress  = originResolved.label;
-    const originLabel    = isFirstOfDay && rawOrigin !== CFG.homeAddress
-      ? 'Overnight'
+    const originAddress  = awayNoBase ? UNKNOWN_ORIGIN : originResolved.label;
+    const originLabel    = awayNoBase ? 'Unknown (' + Math.round(kmFromHome) + ' km from home)'
+      : isFirstOfDay && rawOrigin !== CFG.homeAddress ? 'Overnight'
       : rawOrigin === CFG.homeAddress ? 'Home' : ((preceding && preceding.summary) || originAddress);
 
     // Blocks for today and tomorrow are re-routed every run, so strikes and closures show up.
-    // Later blocks are only rebuilt if their addresses change.
+    // Later blocks are only rebuilt if their addresses change. "Where are you staying?" flags have
+    // no route to re-check.
     const inRefreshWindow = refreshDays.has(destDay) && effectiveArrival > now;
     let blockCurrent = false; // existing block already has the right addresses and end time
     if (existingBlock) {
       const stored            = parseTravelBlockAddresses(existingBlock.description);
       const blockEndsAtNewKey = new Date(existingBlock.end.dateTime).getTime() === effectiveArrival.getTime();
-      blockCurrent = Boolean(blockEndsAtNewKey && stored &&
-                             stored.origin === originAddress && stored.destination === destAddress);
-      if (blockCurrent && !inRefreshWindow) {
+      const sameOrigin = stored && (stored.origin === originAddress || (farAway && stored.origin === UNKNOWN_ORIGIN));
+      blockCurrent = Boolean(blockEndsAtNewKey && sameOrigin && stored.destination === destAddress);
+      const isFlag = Boolean(stored && stored.origin === UNKNOWN_ORIGIN);
+      if (blockCurrent && (!inRefreshWindow || isFlag)) {
         log('  ✓  "' + destLabel + '" — travel block up to date, skipping');
         continue;
       }
     }
 
+    // Swap the existing block (if it is out of date) for a "where are you staying?" flag
+    const flagInstead = () => {
+      if (existingBlock && blockCurrent) {
+        log('     Keeping the existing travel block');
+        return;
+      }
+      if (existingBlock && !removeTravelBlock(existingBlock, destLabel, 'address changed, replacing travel block')) return;
+      insertAwayFlag(dest, destAddress, effectiveArrival);
+    };
+
     try {
       log('  📍 "' + destLabel + '" at ' + fmtTime(destStart) + (blockCurrent ? ' (re-checking route)' : ''));
       log('     Origin: ' + originLabel);
 
-      const best          = getBestTravel(originRouting, destRouting, effectiveArrival, dest.start.timeZone);
+      if (awayNoBase) {
+        flagInstead();
+        continue;
+      }
+
+      let best;
+      try {
+        best = getBestTravel(originRouting, destRouting, effectiveArrival, dest.start.timeZone);
+      } catch (e) {
+        if (!farAway) throw e;
+        log('     No sensible route from home (' + e.message + ')');
+        flagInstead();
+        continue;
+      }
       const travelMinutes = best.minutes;
       const mode          = best.mode;
 

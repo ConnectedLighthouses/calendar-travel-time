@@ -4,7 +4,7 @@ Automatically adds travel time blocks to your Google Calendar. For each event wi
 
 ## What it does
 
-- Scans your Google Calendar for the next 7 days
+- Scans your Google Calendar for the next 14 days
 - For every timed event with a location, calculates travel time using Google Maps
 - Creates a colour-coded travel block before each event, starting when the route says to leave
 - For transit, lists the route leg by leg in the block's description (see below)
@@ -141,6 +141,9 @@ If `Set-ScheduledTask` complains that account names can't be mapped (for example
 - Events where Google Maps returns no route (e.g. international transit across water) are logged as failures and skipped. So are routes over 8 hours, and walks over 2 hours don't count as an option: either means the starting point is wrong (e.g. home in London for an event in Shanghai)
 - A flight that departs within 12 hours of another flight landing is treated as a connection: no travel block, and any old one is removed
 - After a flight, the next trip starts at the arrival airport, read from the title (`to Cork (ORK)` or Gmail's `Flight to Hong Kong (HO 1291)`), even if you land on a different day. If the arrival can't be read, that trip is skipped rather than routed from the departure airport
+- **Away from home with no place to stay listed:** if the first event of a day is more than 150 km from home and is set in another time zone (or has no sensible route from home), the script doesn't guess. It adds a grey "⚠️ Travel time: where are you staying?" block before the event instead. Add an all-day event spanning your stay with the hotel address as its location, and the next run replaces the flag with real travel time. A day trip in your own time zone (e.g. London to Birmingham) still gets a normal block from home
+- Multi-day all-day events with a location count as where you stayed. A one-day all-day event counts only if it looks like lodging (a hotel name, "Airbnb", etc., or `[overnight]` in its description), so a wedding or birthday venue isn't mistaken for your hotel
+- Locations of events set in another time zone are looked up without the London bias, so "Tung Po" on a Hong Kong-time event resolves in Hong Kong
 - You can run `node travel-time.js` manually at any time. Blocks for today and tomorrow are re-routed and updated in place if the route changed; later blocks are only rebuilt if their addresses change
 
 ### Route details in the description

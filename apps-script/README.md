@@ -40,5 +40,5 @@ Run `installTrigger` once. It creates a trigger that runs `main` every day betwe
 - Events whose location Google Maps cannot route (virtual meetings, vague names) are logged as failures and skipped. That is expected.
 - Transit blocks list the route leg by leg in their description (line, direction, stops and times); walking and car blocks don't. Today's and tomorrow's blocks are re-routed on every run and updated in place, so strikes and closures show up. See the main README for an example.
 - **Upgrading from an older version:** enable the **Routes API** on your Cloud project and add it to your key's API restrictions, or every route will fail. Distance Matrix is no longer used.
-- A run is limited to 6 minutes by Apps Script, which is plenty for a week of events.
+- A run is limited to 6 minutes by Apps Script, which is plenty for two weeks of events.
 - Don't publish your script project's ID or share the script with others. Anyone who can edit it can read your Script Properties.
