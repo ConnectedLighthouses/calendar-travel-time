@@ -11,7 +11,7 @@
  *     multi-day hotel/trip all-day event covering that night, else HOME_ADDRESS
  *   - stretches the end time to fit the Maps estimate plus a buffer, and notes how in the description
  *
- * Setup: run installGoHomeTrigger once. See README.md in this folder.
+ * Setup: run installGoHomeTrigger once. See README.md at the root of the repository.
  */
 
 const GO_HOME_TITLE        = 'go home';
@@ -205,8 +205,9 @@ function buildHotelTonightMap(allEvents) {
     if (isTimed(e) || !hasLocation(e)) return;
     const from = Date.parse(e.start.date + 'T00:00:00Z');
     const to   = Date.parse(e.end.date + 'T00:00:00Z'); // end.date is exclusive in the Calendar API
-    if ((to - from) / DAY_MS < 2) return;               // same filter as buildOvernightMap
-    const checkout = to - DAY_MS;
+    const days = (to - from) / DAY_MS;
+    if (days < 2 && !looksLikeLodging(e)) return;       // same filter as buildOvernightMap
+    const checkout = days < 2 ? to : to - DAY_MS;       // a one-day hotel event is one night
     for (let cur = from; cur < checkout; cur += DAY_MS) {
       map.set(new Date(cur).toISOString().slice(0, 10), e.location.trim());
     }

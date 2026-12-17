@@ -1,12 +1,12 @@
 /**
- * Calendar Travel Time (Google Apps Script version)
+ * Calendar Travel Time
  *
  * Adds a "Travel time" block before every calendar event that has a location,
  * using Google Maps for the route (transit or walking, whichever is shorter).
  * Transit blocks list the route leg by leg in their description.
  *
  * Personal values (home address, Maps key, ...) live in Script Properties, never in this file.
- * Setup instructions: see README.md in this folder.
+ * Setup instructions: see README.md at the root of the repository.
  */
 
 // ─── Constants ───────────────────────────────────────────────────────────────
@@ -144,6 +144,7 @@ function geocodeUrl(address, unbiased) {
 // "Tung Po" on a Hong Kong-time event is not matched to somewhere in London.
 // Returns Map<raw location → { routing, label, lat, lng }>.
 function geocodeAll(rawLocations, unbiased) {
+  unbiased = unbiased || new Set();
   const cleaned   = rawLocations.map(loc => loc.replace(/\s*\(.*?\)\s*/g, '').trim()); // strip "(LT12)" etc.
   const responses = UrlFetchApp.fetchAll(
     cleaned.map((c, i) => ({ url: geocodeUrl(c, Boolean(unbiased && unbiased.has(rawLocations[i]))), muteHttpExceptions: true }))
@@ -400,12 +401,13 @@ function buildOvernightMap(allEvents) {
     if (isTimed(e) || !hasLocation(e)) return;
     const from = Date.parse(e.start.date + 'T00:00:00Z');
     const to   = Date.parse(e.end.date + 'T00:00:00Z'); // end.date is exclusive in the Calendar API
+    const days = (to - from) / DAY_MS;
     // A one-day all-day event (birthday, wedding) is not a stay, unless it looks like a hotel booking
-    if ((to - from) / DAY_MS < 2 && !looksLikeLodging(e)) return;
-    // A multi-day event is drawn check-in day through checkout day, so checkout = end.date - 1.
-    // A one-day hotel booking sits on the check-in night only, so you wake there on end.date.
+    if (days < 2 && !looksLikeLodging(e)) return;
+    // The event is drawn check-in day through checkout day, so checkout = end.date - 1.
+    // A one-day hotel event (drawn on the check-in day only) means one night: checkout = end.date.
     // Skip the check-in day; include the checkout day (still at the hotel that morning).
-    const checkout = (to - from) / DAY_MS >= 2 ? to - DAY_MS : to;
+    const checkout = days < 2 ? to : to - DAY_MS;
     for (let cur = from + DAY_MS; cur <= checkout; cur += DAY_MS) {
       map.set(new Date(cur).toISOString().slice(0, 10), e.location.trim());
     }
