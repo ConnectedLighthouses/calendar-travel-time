@@ -243,8 +243,10 @@ function buildOvernightMap(allEvents) {
     const from = Date.parse(e.start.date + 'T00:00:00Z');
     const to   = Date.parse(e.end.date + 'T00:00:00Z'); // end.date is exclusive in the Calendar API
     if ((to - from) / DAY_MS < 2) return;               // ignore single-day all-day events
-    // skip the check-in day; include the checkout day (still at the hotel that morning)
-    for (let cur = from + DAY_MS; cur <= to; cur += DAY_MS) {
+    // The event is drawn check-in day through checkout day, so checkout = end.date - 1.
+    // Skip the check-in day; include the checkout day (still at the hotel that morning).
+    const checkout = to - DAY_MS;
+    for (let cur = from + DAY_MS; cur <= checkout; cur += DAY_MS) {
       map.set(new Date(cur).toISOString().slice(0, 10), e.location.trim());
     }
   });

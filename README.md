@@ -10,7 +10,7 @@ Automatically adds travel time blocks to your Google Calendar. For each event wi
 - Skips or updates blocks automatically if events change
 - Chains events across the day (routes from your last event's location, not always from home)
 - Detects flight events and adds a 2-hour airport buffer before departure
-- Uses hotel/trip all-day events as your home base for those days
+- Uses hotel/trip all-day events as your home base for those days (draw them from check-in day through checkout day)
 - Override your home address for a day by adding a location to your daily Sleep event
 - *(Apps Script version only)* Add a **Go Home** event and it resizes itself to the trip from your last event to wherever you sleep that night. See [`apps-script/README.md`](apps-script/README.md#go-home-optional-on-request)
 

@@ -159,14 +159,17 @@ function isSleepEvent(event) {
 }
 
 // The event that began most recently before you leave and has a location (or is a flight),
-// within the same 12-hour window the travel-time script uses. It may still be running: leaving early counts.
+// on the same night (so a morning Go Home never starts from last night's pub) and within the
+// 12-hour window the travel-time script uses. It may still be running: leaving early counts.
 function findLastEventBefore(goHome, allEvents, flightArrival) {
   const leave = startMs(goHome);
+  const night = nightKey(goHome.start.dateTime, goHome.start.timeZone);
   return allEvents
     .filter(e =>
       isTimed(e) && !isTravelBlock(e) && !isGoHome(e) && !isSleepEvent(e) && !isDeclined(e) &&
       (hasLocation(e) || flightArrival.has(e.start.dateTime)) &&
       startMs(e) < leave &&
+      nightKey(e.start.dateTime, e.start.timeZone) === night &&
       leave - Math.min(endMs(e), leave) <= MAX_ORIGIN_GAP_MS
     )
     .sort((a, b) => startMs(b) - startMs(a))[0] || null;
@@ -190,8 +193,9 @@ function buildSleepTonightMap(allEvents) {
 }
 
 // Map<night → raw location> for multi-day hotel/trip all-day events, using the same events as
-// buildOvernightMap in Code.gs. That one asks where you wake up (skips check-in day, includes
-// checkout day); this asks where you sleep, so it includes check-in night and stops before checkout.
+// buildOvernightMap in Code.gs. Events are drawn check-in day through checkout day, so
+// checkout = end.date - 1. That one asks where you wake up (skips check-in day, includes checkout
+// day); this asks where you sleep, so it includes check-in night and stops before checkout night.
 function buildHotelTonightMap(allEvents) {
   const map = new Map();
   allEvents.forEach(e => {
@@ -199,7 +203,8 @@ function buildHotelTonightMap(allEvents) {
     const from = Date.parse(e.start.date + 'T00:00:00Z');
     const to   = Date.parse(e.end.date + 'T00:00:00Z'); // end.date is exclusive in the Calendar API
     if ((to - from) / DAY_MS < 2) return;               // same filter as buildOvernightMap
-    for (let cur = from; cur < to; cur += DAY_MS) {
+    const checkout = to - DAY_MS;
+    for (let cur = from; cur < checkout; cur += DAY_MS) {
       map.set(new Date(cur).toISOString().slice(0, 10), e.location.trim());
     }
   });

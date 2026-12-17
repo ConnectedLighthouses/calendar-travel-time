@@ -206,9 +206,12 @@ function buildOvernightMap(allEvents) {
     const endD     = new Date(e.end.date   + 'T00:00:00'); // end.date is exclusive in the Calendar API
     const spanDays = (endD - startD) / (24 * 60 * 60 * 1000);
     if (spanDays < 2) continue; // ignore single-day all-day events (birthdays with venues, etc.)
+    // The event is drawn check-in day through checkout day, so checkout = end.date - 1
+    const checkoutD = new Date(endD);
+    checkoutD.setDate(checkoutD.getDate() - 1);
     let cur = new Date(startD);
     cur.setDate(cur.getDate() + 1); // skip check-in day (first morning waking up there is day+1)
-    while (cur <= endD) {           // inclusive of checkout day (still at hotel that morning)
+    while (cur <= checkoutD) {      // inclusive of checkout day (still at hotel that morning)
       const localDate = `${cur.getFullYear()}-${String(cur.getMonth()+1).padStart(2,'0')}-${String(cur.getDate()).padStart(2,'0')}`;
       map.set(localDate, e.location.trim());
       cur.setDate(cur.getDate() + 1);
