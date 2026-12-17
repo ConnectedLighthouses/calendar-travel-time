@@ -16,6 +16,8 @@ const LOOKAHEAD_DAYS     = 7;
 const DAY_MS             = 24 * 60 * 60 * 1000;
 const MAX_ORIGIN_GAP_MS  = 12 * 60 * 60 * 1000;
 const AIRPORT_BUFFER_MS  = 2 * 60 * 60 * 1000; // check-in + security
+const MAX_WALK_MINUTES   = 120;     // a longer "walk" is not a real option
+const MAX_TRAVEL_MINUTES = 8 * 60;  // anything longer means the origin is wrong (e.g. another country)
 const MODE_ICONS         = { transit: '🚇', walking: '🚶', driving: '🚗' };
 const DEFAULT_MAP_BOUNDS = '51.28,-0.51|51.69,0.30'; // London
 const BOUNDS_FORMAT      = /^-?\d+(\.\d+)?,-?\d+(\.\d+)?\|-?\d+(\.\d+)?,-?\d+(\.\d+)?$/;
@@ -175,11 +177,26 @@ function getBestTravel(origin, destination, arrivalUnix) {
   const transit = tryTravelMinutes(origin, destination, 'transit', arrivalUnix);
   const walking = tryTravelMinutes(origin, destination, 'walking', null);
 
-  if (transit === Infinity && walking === Infinity) {
-    return { minutes: getTravelMinutes(origin, destination, 'driving', arrivalUnix), mode: 'driving' };
+  const walkingOk = walking <= MAX_WALK_MINUTES ? walking : Infinity;
+
+  let best;
+  if (transit === Infinity && walkingOk === Infinity) {
+    best = { minutes: getTravelMinutes(origin, destination, 'driving', arrivalUnix), mode: 'driving' };
+  } else if (walkingOk <= transit) {
+    best = { minutes: walkingOk, mode: 'walking' };
+  } else {
+    best = { minutes: transit, mode: 'transit' };
   }
-  if (walking <= transit) return { minutes: walking, mode: 'walking' };
-  return { minutes: transit, mode: 'transit' };
+  // Maps will happily return a 144-day walk from London to Shanghai; treat that as "no route"
+  if (best.minutes > MAX_TRAVEL_MINUTES) {
+    throw new Error('no sensible route (best option is ' + best.minutes + ' min ' + best.mode +
+                    '), so the origin is probably wrong');
+  }
+  return best;
+}
+
+function isFlight(event) {
+  return /\bflight\b/i.test((event && event.summary) || '');
 }
 
 function isAirportDestination(eventSummary, resolvedAddress) {
@@ -202,11 +219,15 @@ function parseTravelBlockAddresses(description) {
   return match ? { origin: match[1], destination: match[2] } : null;
 }
 
-// "... to Cork (ORK)" → "ORK airport"
+// "... to Cork (ORK)"              → "ORK airport"
+// "Flight to Hong Kong (HO 1291)"  → "Hong Kong airport" (Gmail-imported flights: the brackets hold
+//                                     the flight number, and the location is the DEPARTURE airport)
 function extractFlightArrivalQuery(summary) {
   if (!summary) return null;
-  const m = summary.match(/(?:→|to)\s+[^(→\n]+?\s*\(([A-Z]{3}(?:-\w+)?)\)\s*$/i);
-  return m ? m[1].trim() + ' airport' : null;
+  const iata = summary.match(/(?:→|to)\s+[^(→\n]+?\s*\(([A-Z]{3}(?:-\w+)?)\)\s*$/i);
+  if (iata) return iata[1].trim() + ' airport';
+  const city = summary.match(/\bflight to\s+([^(]+?)\s*(?:\([^)]*\))?\s*$/i);
+  return city ? city[1].trim() + ' airport' : null;
 }
 
 // Map<event.start.dateTime → arrival query> for events whose title names a flight destination
@@ -274,6 +295,22 @@ function fetchAllEvents(timeMin, timeMax) {
   });
 }
 
+// Deletes a travel block (or logs what it would do in a dry run). Returns false if the delete failed.
+function removeTravelBlock(block, destLabel, reason) {
+  if (CFG.dryRun) {
+    log('  🔄 [dry run] "' + destLabel + '" — would delete travel block (' + reason + ')');
+    return true;
+  }
+  try {
+    Calendar.Events.remove('primary', block.id);
+    log('  🔄 "' + destLabel + '" — ' + reason);
+    return true;
+  } catch (e) {
+    log('  ✗  Could not delete old travel block for "' + destLabel + '": ' + e.message);
+    return false;
+  }
+}
+
 // ─── Main ────────────────────────────────────────────────────────────────────
 
 function run() {
@@ -327,29 +364,59 @@ function run() {
     const destAddress  = destResolved.label;
     const destDay      = dayKey(dest.start.dateTime, dest.start.timeZone);
 
-    // The first event of the day (that has a location) departs from home or an overnight place
-    const isFirstOfDay = !allEvents.some(e =>
+    // Airports need a 2-hour buffer for check-in and security
+    const isAirport        = isAirportDestination(destLabel, destAddress);
+    const effectiveArrival = isAirport ? new Date(destStart.getTime() - AIRPORT_BUFFER_MS) : destStart;
+
+    // Existing travel block? Keyed by UTC ms so time zone strings cannot cause mismatches.
+    const existingBlock = travelBlockMap.get(effectiveArrival.getTime())
+                       || travelBlockMap.get(destStart.getTime())
+                       || null;
+
+    // The most recent event with a location that ended within MAX_ORIGIN_GAP_MS, across day boundaries
+    const latest = allEvents
+      .filter(e =>
+        isTimed(e) && !isTravelBlock(e) && hasLocation(e) &&
+        e.start.dateTime !== dest.start.dateTime &&
+        endMs(e) <= startMs(dest) &&
+        startMs(dest) - endMs(e) <= MAX_ORIGIN_GAP_MS
+      )
+      .sort((a, b) => endMs(b) - endMs(a))[0] || null;
+    const cameByFlight = Boolean(latest && isFlight(latest));
+
+    // A flight soon after landing is a connection: you never leave the airport
+    if (cameByFlight && isFlight(dest)) {
+      log('  ✈️  "' + destLabel + '" — connection after "' + (latest.summary || '(no title)') +
+          '", no travel block needed');
+      if (existingBlock) removeTravelBlock(existingBlock, destLabel, 'removing travel block for a connection');
+      continue;
+    }
+
+    // Just landed: the trip starts at the arrival airport. Without one we would route from the
+    // departure airport (the event's location), so skip rather than guess.
+    const arrivalQuery = cameByFlight ? flightArrivalMap.get(latest.start.dateTime) : null;
+    if (cameByFlight && !arrivalQuery) {
+      log('  ⚠️  "' + destLabel + '" — follows "' + (latest.summary || '(no title)') +
+          '" but its arrival airport is unknown, skipping');
+      continue;
+    }
+
+    // The first event of the day (that has a location) departs from home or an overnight place,
+    // unless you have just landed (an overnight flight ends on a different day than it starts)
+    const isFirstOfDay = !cameByFlight && !allEvents.some(e =>
       isTimed(e) && !isTravelBlock(e) && hasLocation(e) &&
       e.start.dateTime !== dest.start.dateTime &&
       dayKey(e.start.dateTime, e.start.timeZone) === destDay &&
       startMs(e) < startMs(dest)
     );
 
-    const preceding = isFirstOfDay ? null : (
-      allEvents
-        .filter(e =>
-          isTimed(e) && !isTravelBlock(e) && hasLocation(e) &&
-          e.start.dateTime !== dest.start.dateTime &&
-          endMs(e) <= startMs(dest) &&
-          startMs(dest) - endMs(e) <= MAX_ORIGIN_GAP_MS
-        )
-        .sort((a, b) => endMs(b) - endMs(a))[0] || null
-    );
+    const preceding = isFirstOfDay ? null : latest;
 
     const rawOrigin = isFirstOfDay
       ? (sleepOverrideMap.get(destDay) || overnightMap.get(destDay) || CFG.homeAddress)
-      : ((preceding && flightArrivalMap.get(preceding.start.dateTime)) ||
-         (preceding && hasLocation(preceding) && preceding.location.trim()) ||
+      : (arrivalQuery ||
+         (preceding && flightArrivalMap.get(preceding.start.dateTime)) ||
+         (preceding && preceding.location.trim()) ||
          CFG.homeAddress);
 
     const originResolved = locationCache.get(rawOrigin) || { routing: rawOrigin, label: rawOrigin };
@@ -359,14 +426,6 @@ function run() {
       ? 'Overnight'
       : rawOrigin === CFG.homeAddress ? 'Home' : ((preceding && preceding.summary) || originAddress);
 
-    // Airports need a 2-hour buffer for check-in and security
-    const isAirport        = isAirportDestination(destLabel, destAddress);
-    const effectiveArrival = isAirport ? new Date(destStart.getTime() - AIRPORT_BUFFER_MS) : destStart;
-
-    // Existing travel block? Keyed by UTC ms so time zone strings cannot cause mismatches.
-    const existingBlock = travelBlockMap.get(effectiveArrival.getTime())
-                       || travelBlockMap.get(destStart.getTime())
-                       || null;
     if (existingBlock) {
       const stored            = parseTravelBlockAddresses(existingBlock.description);
       const blockEndsAtNewKey = new Date(existingBlock.end.dateTime).getTime() === effectiveArrival.getTime();
@@ -374,17 +433,7 @@ function run() {
         log('  ✓  "' + destLabel + '" — travel block up to date, skipping');
         continue;
       }
-      if (CFG.dryRun) {
-        log('  🔄 [dry run] "' + destLabel + '" — would replace travel block');
-      } else {
-        try {
-          Calendar.Events.remove('primary', existingBlock.id);
-          log('  🔄 "' + destLabel + '" — address changed, replacing travel block');
-        } catch (e) {
-          log('  ✗  Could not delete old travel block for "' + destLabel + '": ' + e.message);
-          continue;
-        }
-      }
+      if (!removeTravelBlock(existingBlock, destLabel, 'address changed, replacing travel block')) continue;
     }
 
     try {

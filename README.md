@@ -134,5 +134,7 @@ If `Set-ScheduledTask` complains that account names can't be mapped (for example
 
 - Travel blocks are tagged `[travel-auto]` in their description so the script can find and update them
 - Flight events are detected by title keywords (`flight`, airport IATA codes like `(LHR)`) — the script adds a 2-hour check-in buffer before the departure time
-- Events where Google Maps returns no route (e.g. international transit across water) are logged as failures and skipped
+- Events where Google Maps returns no route (e.g. international transit across water) are logged as failures and skipped. So are routes over 8 hours, and walks over 2 hours don't count as an option: either means the starting point is wrong (e.g. home in London for an event in Shanghai)
+- A flight that departs within 12 hours of another flight landing is treated as a connection: no travel block, and any old one is removed
+- After a flight, the next trip starts at the arrival airport, read from the title (`to Cork (ORK)` or Gmail's `Flight to Hong Kong (HO 1291)`), even if you land on a different day. If the arrival can't be read, that trip is skipped rather than routed from the departure airport
 - You can run `node travel-time.js` manually at any time — it will skip blocks that are already correct and only update ones whose address has changed
