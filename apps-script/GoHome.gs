@@ -4,8 +4,9 @@
  *
  * When you add an event titled "Go Home" (any capitalisation) to your primary calendar, this:
  *   - keeps the start time you set (that is when you leave)
- *   - starts the trip from the location of the last event that began before it (a flight's
- *     arrival airport counts), skipping events with no location
+ *   - starts the trip from the location of the last event that began before it and ended at most
+ *     4 hours before you leave: a Sleep event with a location counts (going home after a sleepover),
+ *     and so does a flight's arrival airport; events with no location are skipped
  *   - ends the trip where you sleep that night: a located Sleep event that night, else a
  *     multi-day hotel/trip all-day event covering that night, else HOME_ADDRESS
  *   - stretches the end time to fit the Maps estimate plus a buffer, and notes how in the description
@@ -20,6 +21,7 @@ const GO_HOME_LOOKAHEAD    = 14;   // days ahead to look for Go Home events
 const GO_HOME_NOTE_PREFIX  = '🏠 Auto:';
 const GO_HOME_FINGERPRINT  = 'goHomeFingerprint'; // private extended property on the event
 const NIGHT_ROLLOVER_HOURS = 4;    // before 04:00 still counts as the previous night
+const GO_HOME_MAX_GAP_MS   = 4 * 60 * 60 * 1000; // the event you leave from ended at most 4 h before
 
 // ─── Entry points ────────────────────────────────────────────────────────────
 
@@ -158,19 +160,18 @@ function isSleepEvent(event) {
   return Boolean(CFG.sleepEventName) && (event.summary || '').toLowerCase() === CFG.sleepEventName;
 }
 
-// The event that began most recently before you leave and has a location (or is a flight),
-// on the same night (so a morning Go Home never starts from last night's pub) and within the
-// 12-hour window the travel-time script uses. It may still be running: leaving early counts.
+// The event that began most recently before you leave, has a location (or is a flight) and ended
+// at most 4 hours before you leave. It may still be running: leaving early counts. A Sleep event
+// with a location counts like any other, so Go Home the morning after a sleepover starts from there,
+// unless something else (say, brunch) began after it. A Sleep event with no location is skipped.
 function findLastEventBefore(goHome, allEvents, flightArrival) {
   const leave = startMs(goHome);
-  const night = nightKey(goHome.start.dateTime, goHome.start.timeZone);
   return allEvents
     .filter(e =>
-      isTimed(e) && !isTravelBlock(e) && !isGoHome(e) && !isSleepEvent(e) && !isDeclined(e) &&
+      isTimed(e) && !isTravelBlock(e) && !isGoHome(e) && !isDeclined(e) &&
       (hasLocation(e) || flightArrival.has(e.start.dateTime)) &&
       startMs(e) < leave &&
-      nightKey(e.start.dateTime, e.start.timeZone) === night &&
-      leave - Math.min(endMs(e), leave) <= MAX_ORIGIN_GAP_MS
+      leave - Math.min(endMs(e), leave) <= GO_HOME_MAX_GAP_MS
     )
     .sort((a, b) => startMs(b) - startMs(a))[0] || null;
 }
