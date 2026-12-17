@@ -146,9 +146,11 @@ function geocodeAll(rawLocations) {
   return cache;
 }
 
-function getTravelMinutes(origin, destination, mode, arrivalUnix) {
+// Pass arrivalUnix to plan "arrive by", or departUnix (with arrivalUnix null) to plan "leave at".
+function getTravelMinutes(origin, destination, mode, arrivalUnix, departUnix) {
   const params = { origins: origin, destinations: destination, mode: mode, key: CFG.mapsApiKey };
   if (mode === 'transit' && arrivalUnix) params.arrival_time = String(arrivalUnix);
+  else if (mode === 'transit' && departUnix) params.departure_time = String(departUnix);
 
   const data = fetchJson(DISTANCE_URL + buildQuery(params));
   if (!data) throw new Error('Maps request failed');
@@ -163,20 +165,20 @@ function getTravelMinutes(origin, destination, mode, arrivalUnix) {
   return Math.ceil(seconds / 60);
 }
 
-function tryTravelMinutes(origin, destination, mode, arrivalUnix) {
+function tryTravelMinutes(origin, destination, mode, arrivalUnix, departUnix) {
   try {
-    return getTravelMinutes(origin, destination, mode, arrivalUnix);
+    return getTravelMinutes(origin, destination, mode, arrivalUnix, departUnix);
   } catch (e) {
     return Infinity;
   }
 }
 
-function getBestTravel(origin, destination, arrivalUnix) {
-  const transit = tryTravelMinutes(origin, destination, 'transit', arrivalUnix);
-  const walking = tryTravelMinutes(origin, destination, 'walking', null);
+function getBestTravel(origin, destination, arrivalUnix, departUnix) {
+  const transit = tryTravelMinutes(origin, destination, 'transit', arrivalUnix, departUnix);
+  const walking = tryTravelMinutes(origin, destination, 'walking', null, null);
 
   if (transit === Infinity && walking === Infinity) {
-    return { minutes: getTravelMinutes(origin, destination, 'driving', arrivalUnix), mode: 'driving' };
+    return { minutes: getTravelMinutes(origin, destination, 'driving', arrivalUnix, departUnix), mode: 'driving' };
   }
   if (walking <= transit) return { minutes: walking, mode: 'walking' };
   return { minutes: transit, mode: 'transit' };
@@ -311,7 +313,8 @@ function run() {
     .filter(e => isTimed(e) && isTravelBlock(e))
     .forEach(e => travelBlockMap.set(new Date(e.end.dateTime).getTime(), e));
 
-  const destinations = allEvents.filter(e => isTimed(e) && !isTravelBlock(e) && hasLocation(e));
+  // "Go Home" events are handled by GoHome.gs on its own trigger, never here
+  const destinations = allEvents.filter(e => isTimed(e) && !isTravelBlock(e) && hasLocation(e) && !isGoHome(e));
   if (destinations.length === 0) {
     log('No qualifying events found (events lack a location).');
     return;
