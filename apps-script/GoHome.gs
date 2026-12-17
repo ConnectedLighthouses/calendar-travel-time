@@ -11,7 +11,7 @@
  *     multi-day hotel/trip all-day event covering that night, else HOME_ADDRESS
  *   - stretches the end time to fit the Maps estimate plus a buffer, and notes how in the description
  *
- * Setup: run installGoHomeTrigger once. See README.md in this folder.
+ * Setup: run installGoHomeTrigger once. See README.md at the root of the repository.
  */
 
 const GO_HOME_TITLE        = 'go home';
