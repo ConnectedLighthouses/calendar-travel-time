@@ -1,11 +1,11 @@
 /**
- * Calendar Travel Time (Google Apps Script version)
+ * Calendar Travel Time
  *
  * Adds a "Travel time" block before every calendar event that has a location,
  * using Google Maps for the route (transit or walking, whichever is shorter).
  *
  * Personal values (home address, Maps key, ...) live in Script Properties, never in this file.
- * Setup instructions: see README.md in this folder.
+ * Setup instructions: see README.md at the root of the repository.
  */
 
 // ─── Constants ───────────────────────────────────────────────────────────────
