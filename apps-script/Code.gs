@@ -12,7 +12,7 @@
 
 const TRAVEL_TAG         = '[travel-auto]';
 const OVERNIGHT_TAG      = '[overnight]';
-const LOOKAHEAD_DAYS     = 7;
+const LOOKAHEAD_DAYS     = 14;
 const DAY_MS             = 24 * 60 * 60 * 1000;
 const MAX_ORIGIN_GAP_MS  = 12 * 60 * 60 * 1000;
 const AIRPORT_BUFFER_MS  = 2 * 60 * 60 * 1000; // check-in + security

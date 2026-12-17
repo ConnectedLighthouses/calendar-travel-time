@@ -4,7 +4,7 @@ Automatically adds travel time blocks to your Google Calendar. For each event wi
 
 ## What it does
 
-- Scans your Google Calendar for the next 7 days
+- Scans your Google Calendar for the next 14 days
 - For every timed event with a location, calculates travel time using Google Maps
 - Creates a colour-coded travel block before each event
 - Skips or updates blocks automatically if events change

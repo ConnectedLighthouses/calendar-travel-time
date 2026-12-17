@@ -38,5 +38,5 @@ Run `installTrigger` once. It creates a trigger that runs `main` every day betwe
 ## Notes
 - Travel blocks are tagged `[travel-auto]`, and the same description format as the Node version is used, so the two versions recognise each other's blocks.
 - Events whose location Google Maps cannot route (virtual meetings, vague names) are logged as failures and skipped. That is expected.
-- A run is limited to 6 minutes by Apps Script, which is plenty for a week of events.
+- A run is limited to 6 minutes by Apps Script, which is plenty for two weeks of events.
 - Don't publish your script project's ID or share the script with others. Anyone who can edit it can read your Script Properties.
